@@ -158,14 +158,15 @@ def test_get_gemini_model_missing_api_key():
 
 
 def test_get_gemini_model_configured():
-    """Verify get_gemini_model configures genai and returns a GenerativeModel."""
+    """Verify Gemini client is initialized using the current SDK."""
     with patch("backend.config.config.GEMINI_API_KEY", "test_mock_key_123"):
         mock_genai = MagicMock()
+
         with patch("backend.testing_debugging.testing_agent.genai", mock_genai):
             model = get_gemini_model("gemini-test")
-            mock_genai.configure.assert_called_once_with(api_key="test_mock_key_123")
-            mock_genai.GenerativeModel.assert_called_once()
-            assert model is not None
+
+            mock_genai.Client.assert_called_once()
+            assert model is mock_genai.Client.return_value
 
 
 # ============================================================================
@@ -203,7 +204,7 @@ def test_successful_test_generation_mocked_gemini():
     "test_code": "import pytest\\n\\ndef test_add_positive():\\n    assert 2 + 3 == 5\\n\\ndef test_divide_negative():\\n    with pytest.raises(ZeroDivisionError):\\n        _ = 10 / 0\\n\\ndef test_boundary_zero():\\n    assert 0 + 7 == 7\\n"
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     agent = TestingAgent(model=mock_model)
     reqs = {
@@ -221,7 +222,7 @@ def test_successful_test_generation_mocked_gemini():
     assert suite.test_cases[1].category == "negative"
     assert suite.test_cases[2].category == "boundary"
     assert "def test_add_positive():" in suite.test_code
-    mock_model.generate_content.assert_called_once()
+    mock_model.models.generate_content.assert_called_once()
 
 
 def test_generate_tests_handles_markdown_wrapped_json():
@@ -243,7 +244,7 @@ def test_generate_tests_handles_markdown_wrapped_json():
     "test_code": "def test_sample():\\n    assert True\\n"
 }
 ```"""
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     agent = TestingAgent(model=mock_model)
     suite = agent.generate_tests()
@@ -256,7 +257,7 @@ def test_generate_tests_invalid_json_triggers_safe_fallback():
     mock_model = MagicMock()
     mock_response = MagicMock()
     mock_response.text = "This is plain text, not JSON."
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     agent = TestingAgent(model=mock_model)
     suite = agent.generate_tests(generated_files=[{"path": "app.py", "content": "x = 1"}])
@@ -272,7 +273,7 @@ def test_generate_tests_empty_response_triggers_fallback():
     mock_model = MagicMock()
     mock_response = MagicMock()
     mock_response.text = ""
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     agent = TestingAgent(model=mock_model)
     suite = agent.generate_tests()
@@ -284,7 +285,7 @@ def test_generate_tests_empty_response_triggers_fallback():
 def test_generate_tests_api_failure_triggers_fallback():
     """Verify Gemini API exception triggers fallback without crashing."""
     mock_model = MagicMock()
-    mock_model.generate_content.side_effect = Exception("API rate limit exceeded")
+    mock_model.models.generate_content.side_effect = Exception("API rate limit exceeded")
 
     agent = TestingAgent(model=mock_model)
     suite = agent.generate_tests()
@@ -306,7 +307,7 @@ def test_generate_tests_unsafe_code_rejection_triggers_fallback():
     "test_code": "import subprocess\\ndef test_run():\\n    subprocess.run(['rm', '-rf'])\\n"
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     agent = TestingAgent(model=mock_model)
     suite = agent.generate_tests()
@@ -370,7 +371,7 @@ def test_testing_agent_run_success():
     "test_code": "def test_pass(): assert True\\n"
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     mock_executor = MagicMock(spec=TestExecutor)
     mock_executor.run_tests.return_value = TestResult(
@@ -435,7 +436,7 @@ def test_testing_agent_run_failure():
     "test_code": "def test_fail(): assert False\\n"
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     mock_executor = MagicMock(spec=TestExecutor)
     mock_executor.run_tests.return_value = TestResult(

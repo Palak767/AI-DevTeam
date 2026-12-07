@@ -214,7 +214,7 @@ def test_successful_diagnosis_mocked_gemini():
     }
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
     agent = BugDetectionAgent(model=mock_model)
 
     test_res = TestResult(
@@ -257,7 +257,7 @@ def test_inconclusive_diagnosis_mocked_gemini():
     "patch": null
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
     agent = BugDetectionAgent(model=mock_model)
 
     test_res = TestResult(passed=False, raw_output="unknown error")
@@ -272,7 +272,7 @@ def test_invalid_model_output_falls_back_heuristic():
     mock_model = MagicMock()
     mock_response = MagicMock()
     mock_response.text = "INVALID_NON_JSON_RESPONSE"
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
     agent = BugDetectionAgent(model=mock_model)
 
     test_res = TestResult(
@@ -290,7 +290,7 @@ def test_invalid_model_output_falls_back_heuristic():
 def test_api_failure_falls_back_heuristic():
     """Verify Gemini API exception triggers heuristic diagnosis gracefully."""
     mock_model = MagicMock()
-    mock_model.generate_content.side_effect = Exception("API rate limit reached")
+    mock_model.models.generate_content.side_effect = Exception("API rate limit reached")
     agent = BugDetectionAgent(model=mock_model)
 
     test_res = TestResult(
@@ -359,7 +359,7 @@ def test_self_correct_successful_on_first_try():
     }
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     mock_executor = MagicMock(spec=TestExecutor)
     # Rerun succeeds!
@@ -435,7 +435,7 @@ def test_self_correct_exhausts_retries_without_infinite_loop():
     }
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
 
     mock_executor = MagicMock(spec=TestExecutor)
     # Rerun keeps failing!
@@ -524,7 +524,7 @@ def test_self_correct_halts_on_inconclusive_diagnosis():
     "patch": null
 }
 """
-    mock_model.generate_content.return_value = mock_response
+    mock_model.models.generate_content.return_value = mock_response
     agent = BugDetectionAgent(model=mock_model)
 
     state: AgentState = {
