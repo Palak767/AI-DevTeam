@@ -10,13 +10,12 @@ import ast
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-try:
-    import google.generativeai as genai
-except ImportError:
-    genai = None
+from google import genai
+from google.genai import types
 
 from backend.config import config
 from backend.schemas.state import AgentState, TestResult
@@ -195,41 +194,22 @@ class TestCodeSecurityValidator:
 
 def get_gemini_model(model_name: Optional[str] = None) -> Any:
     """
-    Initializes and returns a Gemini GenerativeModel configured for JSON output.
-
-    Args:
-        model_name: Optional override for LLM model name.
-
-    Returns:
-        GenerativeModel: Configured Gemini instance.
-
-    Raises:
-        ValueError: If GEMINI_API_KEY is not configured in backend.config.
+    Initializes and returns a Google GenAI client.
     """
     api_key = config.GEMINI_API_KEY
+
     if not api_key:
         raise ValueError(
-            "GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in your environment or .env file."
+            "GEMINI_API_KEY is not configured. "
+            "Set GEMINI_API_KEY in your environment or .env file."
         )
-
-    if genai is None:
-        raise ImportError(
-            "google-generativeai is not installed in the current environment."
-        )
-
-    genai.configure(api_key=api_key)
-
-    generation_config = {
-        "temperature": 0.2,
-        "response_mime_type": "application/json",
-    }
 
     selected_model = model_name or config.LLM_MODEL
-    return genai.GenerativeModel(
-        model_name=selected_model,
-        generation_config=generation_config,
-    )
 
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=60000),
+    )
 
 # ============================================================================
 # AI Testing Agent Implementation
@@ -259,7 +239,7 @@ class TestingAgent:
             model_name: Optional override for Gemini model name.
         """
         self._injected_model = model
-        self.executor = executor or TestExecutor()
+        self.executor = executor or TestExecutor(execution_mode="local")
         self.model_name = model_name or config.LLM_MODEL
 
     @property
@@ -438,13 +418,56 @@ def test_generated_files_presence():
 
         try:
             model_instance = self.model
-            response = model_instance.generate_content(prompt)
+            response = None
+
+            for attempt in range(3):
+                try:
+                    response = model_instance.models.generate_content(
+                        model=self.model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            temperature=0.2,
+                            response_mime_type="application/json",
+                        ),
+                    )
+                    break
+
+                except Exception as error:
+                    error_code = (
+                        getattr(error, "status_code", None)
+                        or getattr(error, "code", None)
+                    )
+
+                    error_message = str(error).lower()
+
+                    is_temporary_error = (
+                        error_code in [429, 500, 502, 503, 504]
+                        or any(
+                            code in error_message
+                            for code in ["429", "500", "502", "503", "504"]
+                        )
+                        or "temporarily unavailable" in error_message
+                        or "resource exhausted" in error_message
+                    )
+
+                    if not is_temporary_error or attempt == 2:
+                        raise
+
+                    wait_time = 2 ** (attempt + 1)
+
+                    logger.warning(
+                        f"[Testing Agent] Temporary API error. "
+                        f"Retrying in {wait_time} seconds "
+                        f"(attempt {attempt + 2}/3)."
+                    )
+
+                    time.sleep(wait_time)
 
             if not response or not hasattr(response, "text") or not response.text:
                 raise ValueError("Empty response received from Gemini model.")
 
             raw_text = response.text.strip()
-            # Remove any markdown code fences if accidentally included
+
             if raw_text.startswith("```"):
                 raw_text = re.sub(r"^```(?:json)?\n?", "", raw_text)
                 raw_text = re.sub(r"\n?```$", "", raw_text)
@@ -452,18 +475,24 @@ def test_generated_files_presence():
             parsed_dict = json.loads(raw_text)
             suite = GeneratedTestSuite(**parsed_dict)
 
-            # Validate static security & syntax
             is_valid, violations = TestCodeSecurityValidator.validate(suite.test_code)
+
             if not is_valid:
                 err_msg = "; ".join(violations)
-                logger.warning(f"[Testing Agent] Generated code failed security validation: {err_msg}")
-                raise TestCodeValidationError(f"Generated test code violated security rules: {err_msg}")
+                logger.warning(
+                    f"[Testing Agent] Generated code failed security validation: {err_msg}"
+                )
+                raise TestCodeValidationError(
+                    f"Generated test code violated security rules: {err_msg}"
+                )
 
             return suite
 
-        except (TestCodeValidationError, Exception) as exc:
+        except Exception as exc:
             err_str = str(exc)
-            logger.warning(f"[Testing Agent] Test generation fallback triggered: {err_str}")
+            logger.warning(
+                f"[Testing Agent] Test generation fallback triggered: {err_str}"
+            )
             return self.generate_fallback_test_suite(
                 generated_files=generated_files,
                 error_context=f"LLM generation failed: {err_str}",

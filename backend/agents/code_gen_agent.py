@@ -9,6 +9,7 @@ stores them securely in the project workspace.
 
 import ast
 import json
+import time
 from typing import List
 
 from pydantic import BaseModel, Field
@@ -267,7 +268,43 @@ INSTRUCTIONS:
         )
 
         # Step 8: Generate structured response.
-        parsed_response = structured_llm.invoke(formatted_prompt)
+        parsed_response = None
+
+        for attempt in range(3):
+            try:
+                parsed_response = structured_llm.invoke(formatted_prompt)
+                break
+
+            except Exception as error:
+                error_code = (
+                    getattr(error, "status_code", None)
+                    or getattr(error, "code", None)
+                )
+
+                error_message = str(error).lower()
+
+                is_temporary_error = (
+                    error_code in [429, 500, 502, 503, 504]
+                    or any(
+                        code in error_message
+                        for code in ["429", "500", "502", "503", "504"]
+                    )
+                    or "temporarily unavailable" in error_message
+                    or "resource exhausted" in error_message
+                )
+
+                if not is_temporary_error or attempt == 2:
+                    raise
+
+                wait_time = 2 ** (attempt + 1)
+
+                state["logs"].append(
+                    f"[Code Generation Agent] Temporary API error. "
+                    f"Retrying in {wait_time} seconds "
+                    f"(attempt {attempt + 2}/3)."
+                )
+
+                time.sleep(wait_time)
 
         if isinstance(parsed_response, dict):
             parsed_response = GeneratedFilesResponse.model_validate(

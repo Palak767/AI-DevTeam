@@ -15,3 +15,8 @@ workspace_output/
 # IDE & Node files
 .vscode/
 node_modules/
+# Additional local development files
+api_venv/
+*.db-shm
+*.db-wal
+frontend/src/App_backup.jsx
