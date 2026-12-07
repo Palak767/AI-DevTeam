@@ -17,9 +17,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 try:
-    import google.generativeai as genai
+    from google import genai
+    from google.genai import types
 except ImportError:
     genai = None
+    types = None
 
 from backend.config import config
 from backend.schemas.state import AgentState, TestResult
@@ -387,6 +389,7 @@ CRITICAL RULES FOR PATCH:
         )
         return diagnosis, None
 
+    
     def diagnose_failure(
         self,
         test_result: TestResult,
@@ -394,15 +397,8 @@ CRITICAL RULES FOR PATCH:
         requirement_spec: Optional[Dict[str, Any]] = None,
     ) -> Tuple[BugDiagnosis, Optional[PatchProposal]]:
         """
-        Diagnoses test failures using Gemini and extracts structured patch proposals.
-
-        Args:
-            test_result: TestResult from failed Pytest run.
-            source_files: List of generated source files.
-            requirement_spec: Optional requirement specifications.
-
-        Returns:
-            Tuple[BugDiagnosis, Optional[PatchProposal]]: Structured diagnosis and patch (if available).
+        Diagnoses test failures using Gemini with bounded retries.
+        Uses heuristic fallback if Gemini remains unavailable.
         """
         prompt = self.build_diagnosis_prompt(
             test_result=test_result,
@@ -412,30 +408,81 @@ CRITICAL RULES FOR PATCH:
 
         try:
             model_instance = self.model
-            response = model_instance.generate_content(prompt)
+            response = None
+
+            # Retry transient Gemini API errors up to 3 times
+            for attempt in range(1, 4):
+                try:
+                    response = model_instance.models.generate_content(
+                        model=self.model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            temperature=0.2,
+                            response_mime_type="application/json",
+                        ),
+                    )
+                    break
+
+                except Exception as api_exc:
+                    error_text = str(api_exc).upper()
+                    transient_errors = (
+                        "429", "500", "502", "503", "504",
+                        "UNAVAILABLE", "RESOURCE_EXHAUSTED",
+                        "INTERNAL", "SERVICE UNAVAILABLE",
+                    )
+
+                    is_transient = any(
+                        error in error_text for error in transient_errors
+                    )
+
+                    if is_transient and attempt < 3:
+                        wait_time = 2 ** attempt
+                        logger.warning(
+                            f"[Bug Agent] Temporary API error. "
+                            f"Retrying in {wait_time} seconds "
+                            f"(attempt {attempt + 1}/3)."
+                        )
+                        time.sleep(wait_time)
+                        continue
+
+                    raise
 
             if not response or not hasattr(response, "text") or not response.text:
                 raise ValueError("Empty response received from Gemini model.")
 
             raw_text = response.text.strip()
+
+            # Remove optional Markdown JSON fences
             if raw_text.startswith("```"):
                 raw_text = re.sub(r"^```(?:json)?\n?", "", raw_text)
                 raw_text = re.sub(r"\n?```$", "", raw_text)
 
             parsed = json.loads(raw_text)
+
             diag_dict = parsed.get("diagnosis", {})
             diagnosis = BugDiagnosis(**diag_dict)
 
             patch: Optional[PatchProposal] = None
             patch_dict = parsed.get("patch")
-            if patch_dict and isinstance(patch_dict, dict) and diagnosis.category != BugCategoryEnum.INCONCLUSIVE:
+
+            if (
+                patch_dict
+                and isinstance(patch_dict, dict)
+                and diagnosis.category != BugCategoryEnum.INCONCLUSIVE
+            ):
                 patch = PatchProposal(**patch_dict)
 
             return diagnosis, patch
 
         except Exception as exc:
-            logger.warning(f"[Bug Agent] Model diagnosis failed: {str(exc)}. Using heuristic fallback.")
-            return self._fallback_heuristic_diagnosis(test_result, source_files)
+            logger.warning(
+                f"[Bug Agent] Model diagnosis failed after retries: "
+                f"{str(exc)}. Using heuristic fallback."
+            )
+            return self._fallback_heuristic_diagnosis(
+                test_result,
+                source_files,
+            )
 
     def self_correct(self, state: AgentState, single_step: bool = False) -> AgentState:
         """

@@ -309,6 +309,7 @@ def _run_pipeline_in_background(
     project_id: str,
     prompt: str,
     db_session_factory,
+    main_loop: asyncio.AbstractEventLoop,
 ) -> None:
     """
     Execute the LangGraph pipeline in a background thread.
@@ -320,15 +321,21 @@ def _run_pipeline_in_background(
     # import-free from the websocket module's internals.
     from backend.api.websocket import manager
 
-    loop = asyncio.new_event_loop()
-
     def _broadcast(msg: dict) -> None:
-        asyncio.run_coroutine_threadsafe(
-            manager.broadcast(project_id, msg), loop
+        future = asyncio.run_coroutine_threadsafe(
+            manager.broadcast(project_id, msg),
+            main_loop,
         )
 
-    loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
-    loop_thread.start()
+        try:
+            future.result(timeout=5)
+        except Exception as exc:
+            future.cancel()
+            logger.warning(
+                "WebSocket broadcast failed for project %s: %s",
+                project_id,
+                exc,
+            )
 
     db = db_session_factory()
     try:
@@ -443,8 +450,6 @@ def _run_pipeline_in_background(
         })
     finally:
         db.close()
-        loop.call_soon_threadsafe(loop.stop)
-        loop_thread.join(timeout=5)
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +467,7 @@ def _run_pipeline_in_background(
         422: {"description": "Validation error in request body."},
     },
 )
-def post_generate(
+async def post_generate(
     request: GenerateRequest,
     db: Session = Depends(get_db),
 ) -> GenerateResponse:
@@ -524,9 +529,10 @@ def post_generate(
 
     # --- Launch pipeline in background (non-blocking) ---
     from backend.schemas.models import SessionLocal as _SessionFactory
+    main_loop = asyncio.get_running_loop()
     t = threading.Thread(
         target=_run_pipeline_in_background,
-        args=(project_id, request.prompt, _SessionFactory),
+        args=(project_id, request.prompt, _SessionFactory, main_loop),
         daemon=True,
         name=f"pipeline-{project_id}",
     )
