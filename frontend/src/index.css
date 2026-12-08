@@ -1,0 +1,42 @@
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-[#F5F0E8] text-[#55483D] antialiased overflow-hidden;
+  }
+}
+
+::selection {
+  background: #DED2C1;
+  color: #55483D;
+}
+
+/* Clean, subtle scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F5F0E8;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #CDBFAE;
+  border-radius: 6px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #A9957D;
+}
+
+/* Soft, minimal shadows */
+.glow-cyan,
+.glow-emerald,
+.glow-border-cyan,
+.glow-border-emerald {
+  box-shadow: 0 2px 8px rgba(85, 72, 61, 0.08);
+}
